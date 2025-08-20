@@ -65,14 +65,15 @@ class GmailClient:
         self.service = build('gmail', 'v1', credentials=creds)
     
     def get_emails(self, days: int = 30, max_results: int = 100) -> List[Dict[str, Any]]:
-        """Fetch emails from Gmail API."""
+        """Fetch emails from Gmail API with intelligent filtering."""
         try:
             # Calculate date range
             end_date = datetime.now()
             start_date = end_date - timedelta(days=days)
             
-            # Build query for date range
-            query = f"after:{start_date.strftime('%Y/%m/%d')} before:{end_date.strftime('%Y/%m/%d')}"
+            # Build smart query with filtering
+            query = self._build_smart_query(start_date, end_date)
+            print(f"📧 Using Gmail query: {query}")
             
             # Get email IDs
             results = self.service.users().messages().list(
@@ -84,16 +85,82 @@ class GmailClient:
             messages = results.get('messages', [])
             emails = []
             
+            print(f"📊 Found {len(messages)} emails matching filters")
+            
             for message in messages:
                 email_data = self._get_email_details(message['id'])
-                if email_data:
+                if email_data and self._passes_content_filters(email_data):
                     emails.append(email_data)
             
+            print(f"✅ {len(emails)} emails passed all filters")
             return emails
             
         except HttpError as error:
             print(f'An error occurred: {error}')
             return []
+    
+    def _build_smart_query(self, start_date: datetime, end_date: datetime) -> str:
+        """Build intelligent Gmail search query based on filtering settings."""
+        query_parts = []
+        
+        # Date range (required)
+        query_parts.append(f"after:{start_date.strftime('%Y/%m/%d')}")
+        query_parts.append(f"before:{end_date.strftime('%Y/%m/%d')}")
+        
+        # Exclude Gmail categories if configured
+        if self.settings.exclude_gmail_categories:
+            query_parts.extend([
+                "!in:spam",
+                "!in:promotions", 
+                "!in:updates",
+                "!in:social"
+            ])
+        
+        # Exclude automated emails if configured
+        if self.settings.exclude_automated:
+            query_parts.extend([
+                "-from:noreply",
+                "-from:no-reply",
+                "-from:donotreply",
+                "-from:do-not-reply"
+            ])
+        
+        # Require attachments if configured
+        if self.settings.require_attachments:
+            query_parts.append("has:attachment")
+        
+        # Prioritize business domains if configured
+        if self.settings.business_domains:
+            domains = [d.strip() for d in self.settings.business_domains.split(',') if d.strip()]
+            if domains:
+                domain_queries = []
+                for domain in domains:
+                    domain_queries.extend([
+                        f"from:@{domain}",
+                        f"to:@{domain}"
+                    ])
+                if domain_queries:
+                    # Use OR to match any business domain
+                    business_filter = f"({' OR '.join(domain_queries)})"
+                    query_parts.append(business_filter)
+        
+        return ' '.join(query_parts)
+    
+    def _passes_content_filters(self, email_data: Dict[str, Any]) -> bool:
+        """Apply content-based filters to email data."""
+        if not email_data:
+            return False
+        
+        # Check subject line patterns to exclude
+        if self.settings.exclude_patterns:
+            patterns = [p.strip().lower() for p in self.settings.exclude_patterns.split(',') if p.strip()]
+            subject = email_data.get('subject', '').lower()
+            
+            for pattern in patterns:
+                if pattern in subject:
+                    return False
+        
+        return True
     
     def _get_email_details(self, message_id: str) -> Optional[Dict[str, Any]]:
         """Get detailed email information."""
